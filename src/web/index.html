@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Preflop Solver</title>
+<style>
+:root{--bg:#0f1419;--panel:#1a212b;--fg:#e6e9ee;--mut:#8b96a5;--fold:#3b82f6;--call:#22c55e;--raise:#ef4444;--allin:#7f1d1d}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif;padding:24px}
+h1{margin:0 0 4px;font-size:22px}p.sub{margin:0 0 20px;color:var(--mut)}
+.panel{background:var(--panel);padding:16px;border-radius:10px;margin-bottom:16px}
+.ctl{display:flex;gap:20px;align-items:center;flex-wrap:wrap}
+select,button{background:#262f3b;color:var(--fg);border:1px solid #38434f;border-radius:6px;padding:6px 10px;font:inherit;cursor:pointer}
+button:hover:not(:disabled){border-color:#5a6a7c}button:disabled{opacity:.45;cursor:default}
+button.primary{background:#2b7a59;border-color:#3ecf8e}
+input[type=range]{width:220px;vertical-align:middle}.big{font-weight:600;display:inline-block;min-width:60px}
+.bar{height:6px;background:#262f3b;border-radius:3px;overflow:hidden;width:200px}.bar i{display:block;height:100%;width:0;background:var(--call);transition:width .3s}
+.crumbs{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:12px;color:var(--mut)}
+.crumbs button{padding:3px 8px;font-size:12px}
+.main{display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start}
+.grid{display:grid;grid-template-columns:repeat(13,44px);gap:2px}
+.cell{height:44px;border-radius:4px;font-size:11px;display:flex;align-items:center;justify-content:center;color:#fff;background:#2a3340}
+.cell span{text-shadow:0 1px 2px #000c}.cell.dim{opacity:.22}
+.side{min-width:260px}.side h2{margin:0 0 4px;font-size:16px}
+.act{display:flex;align-items:center;gap:8px;width:100%;margin:6px 0;text-align:left}
+.sw{width:12px;height:12px;border-radius:3px;flex:none}.act b{margin-left:auto}
+#tip{margin-top:12px;min-height:20px;color:var(--mut)}#tip b{color:var(--fg)}
+.k0{background:var(--fold)}.k1{background:var(--call)}.k2{background:var(--raise)}.k3{background:var(--allin)}
+.help{max-width:960px;line-height:1.55}.help h2{margin:0 0 8px;font-size:16px}.help h3{margin:14px 0 4px;font-size:14px}
+.help p,.help ul{margin:4px 0;color:#c4cbd6}.help ul{padding-left:20px}.help b{color:var(--fg)}
+.mut{color:var(--mut)}
+#table{display:block;width:100%;max-width:640px;margin:0 auto}
+</style></head><body>
+<h1>Preflop Solver</h1>
+<p class="sub">Approximate equilibrium strategies for 2- to 6-handed preflop play with raising (open, 3-bet, 4-bet, all-in). Solved with Monte Carlo CFR.</p>
+
+<div class="panel ctl">
+  <label>Players <select id="players"><option value="6">6 (UTG, HJ, CO, BTN, SB, BB)</option><option value="5">5 (HJ, CO, BTN, SB, BB)</option><option value="4">4 (CO, BTN, SB, BB)</option><option value="3" selected>3 (BTN, SB, BB)</option><option value="2">2 (SB, BB)</option></select></label>
+  <label>Stack <input id="stack" type="range" min="3" max="100" step="1" value="25"> <span class="big" id="sv">25 bb</span></label>
+  <label title="Total number of sampled hands. More iterations give smoother, more accurate strategies but take longer. Time grows in proportion.">Iterations <select id="iters">
+    <option value="1">1 million (fast)</option><option value="5">5 million</option><option value="10">10 million</option>
+    <option value="20" selected>20 million (default)</option><option value="50">50 million</option>
+    <option value="100">100 million</option><option value="200">200 million (slow)</option></select> </label>
+  <button class="primary" id="solve">Solve</button>
+  <div class="bar" id="barw" hidden><i id="bar"></i></div><span class="mut" id="msg"></span>
+</div>
+
+<div class="panel" id="tablewrap">
+  <svg id="table" viewBox="0 0 600 320" role="img" aria-label="Poker table showing the seat positions"></svg>
+  <div class="mut" id="tablecap" style="text-align:center;font-size:12px"></div>
+</div>
+
+<div id="view" hidden>
+  <div class="panel ctl" id="parties"></div>
+  <div class="panel">
+    <div class="crumbs" id="crumbs"></div>
+    <div class="main">
+      <div><div class="grid" id="grid"></div><div id="tip">Hover a hand for details. Dimmed hands are ones this player would rarely have in this spot.</div></div>
+      <div class="side"><h2 id="who"></h2><div class="mut" id="facing"></div><div id="acts" style="margin-top:10px"></div></div>
+    </div>
+  </div>
+</div>
+
+<div class="panel help">
+<h2>New to poker? How to read this</h2>
+<h3>The situation</h3>
+<p>Texas Hold'em, before any community cards. Each player has two private cards. The <b>small blind (SB)</b> and <b>big blind (BB)</b> post forced bets of 0.5 and 1 big blind (bb). The seats are named by how close they are to the <b>button (BTN)</b>, the dealer seat, which acts last after the flop. With six players the order is <b>UTG</b> (under the gun, first to act), <b>HJ</b> (hijack), <b>CO</b> (cutoff), BTN, SB and BB. With fewer players the early seats are simply missing, so with four players CO acts first, with three BTN, and with two SB. The table drawing above the grid shows where everyone sits, and the order of action goes clockwise. Each player in turn can <b>fold</b> (quit the hand), <b>call</b> (match the current bet; "check" if nothing to match), <b>raise</b> (bet more), or go <b>all-in</b> (bet everything).</p>
+<h3>What "stack" means</h3>
+<p>Your <b>stack</b> is the number of chips you have in front of you at the start of the hand, counted in <b>big blinds (bb)</b>. A 25 bb stack means you have 25 times the big blind. In this tool every player starts with the same stack, and the stack is the most anyone can lose or win from the others in one hand. Going <b>all-in</b> means putting the whole stack in. Measuring in big blinds, not in money, means a 25 bb stack plays the same at a $1/$2 table as at a $100/$200 table.</p>
+<h3>How the stack changes the results</h3>
+<p>Stack size is the biggest single factor in how the strategies look. Try solving the same spot at 10, 25 and 100 bb and compare.</p>
+<ul>
+<li><b>Short stacks (about 3 to 12 bb):</b> the blinds you post are a big part of your stack, so folding is costly and winning the blinds matters a lot. The only raise offered is all-in, and the strategy becomes "shove or fold". Ranges are wide, and many ordinary hands such as K9o or T9s shove. Callers also call wide, because the pot they are fighting for is large compared to what they risk.</li>
+<li><b>Medium stacks (about 15 to 40 bb):</b> the smaller raises (open to 2.5, 3-bet to 8) appear and the strategies mix between raising, calling and shoving. Ranges get tighter as the stack grows, because a mistake now costs more big blinds.</li>
+<li><b>Deep stacks (50 bb and up):</b> the 4-bet to 18 bb is also available. Players open and call with narrower ranges and keep shoving for only the strongest hands (such as AA, KK and AK). Many marginal hands fold, because going all-in with them risks a lot to win a little.</li>
+<li><b>More players:</b> every extra player behind you makes a strong hand more important, so ranges tighten further.</li>
+</ul>
+<p>In short: <b>the shorter the stack, the wider and more all-in the play; the deeper the stack, the tighter the play and the more small raises you see.</b> Because the model has no betting after the flop, very deep stacks are the least realistic here, since real deep-stack play depends heavily on postflop skill.</p>
+<h3>What "iterations" means</h3>
+<p>The solver finds its answer by playing a huge number of imaginary hands against itself and gradually improving. <b>Iterations</b> is how many hands it plays, in millions. More iterations give smoother, more reliable strategies, especially in rare situations such as long raising battles, but take longer. If the percentages look jumpy or odd in a rare spot, try a higher number. The default is a good balance for everyday use.</p>
+<h3>Short stack vs big stack</h3>
+<p>This tool gives every player the same stack, so it cannot solve an unequal match-up directly. But the results still tell you a lot, because of one rule: <b>two players can only fight over the smaller of their two stacks.</b> If you have 15 bb and your opponent has 60 bb, a showdown between you can never win or lose more than 15 bb, so that hand plays like a 15 bb hand. This smaller number is called the <b>effective stack</b>. To get a feel for the match-up, set the stack slider to the effective stack, which is the shorter stack.</p>
+<p><b>When you have the smaller stack and face a bigger stack:</b></p>
+<ul>
+<li>Most of your stack is at risk in any big pot, so you are pushed into a simple plan: <b>shove or fold</b>. Small raises and calls with weak hands cost too much of your stack to be worth it.</li>
+<li>You can still shove with a wide range, because the big stack must risk a lot of chips to call you and the blinds are a large part of your stack. Expect to see many ordinary hands shove.</li>
+<li>Be careful about calling a big stack's all-in or re-raise. They may be playing a wide range, but calling puts all your chips at risk, so you need a hand that does well against that range.</li>
+<li>You do not need to worry about the big stack's extra chips behind. Only the amount you can lose matters.</li>
+</ul>
+<p><b>When you have the bigger stack and face a smaller stack:</b></p>
+<ul>
+<li>You are under much less pressure: a loss costs you only a part of your stack, so you can open and defend wider and apply pressure with raises. A short stack that is forced to shove or fold folds often, which is why the big stack can profit by raising often against them.</li>
+<li>You can call a short stack's shove with a wide range, because you risk only their (small) stack to win a pot that is large compared to it. The shorter their stack, the wider you can call.</li>
+<li>The caveat: your extra chips are only safe while you play against the short stack. In a pot against another deep stack, the larger stacks matter again, and your play should tighten up to match the new effective stack.</li>
+</ul>
+<p>With three or four players, this is more complicated: the effective stack differs for each opponent, and a short stack in the hand can change how the deeper players act towards each other. It is also only chips here. Real tournaments add pressure from prize money (known as ICM), which makes the short stack and big stack play differently again, and this tool does not model that.</p>
+<h3>The sizes</h3>
+<p>Raises use fixed sizes: an open to <b>2.5 bb</b>, a re-raise (3-bet) to <b>8 bb</b>, a 4-bet to <b>18 bb</b>, and all-in. A fixed raise is only offered when the stack is at least twice its size, so at low stacks the only raise is all-in. For example, at 10 bb you can open to 2.5 bb but the 3-bet is already an all-in, and at 30 bb the 4-bet to 18 bb is not offered.</p>
+<h3>Reading the grid</h3>
+<ul>
+<li>Each square is a type of starting hand. <b>AA</b> is two aces (best). <b>72o</b> is a 7 and 2 of different suits (worst).</li>
+<li><b>Diagonal</b> = pairs. <b>Above</b> the diagonal, with an "s", = <b>suited</b> (same suit, e.g. AKs). <b>Below</b>, with an "o", = <b>offsuit</b> (e.g. AKo).</li>
+<li>Each square is split into colours showing how often to take each action: <span style="color:var(--fold)">■</span> fold, <span style="color:var(--call)">■</span> call/check, <span style="color:var(--raise)">■</span> raise, <span style="color:var(--allin)">■</span> all-in. A mixed square means you should vary your play, which keeps you hard to exploit.</li>
+</ul>
+<h3>How to use it</h3>
+<ul>
+<li>There is one dropdown per player (BTN, SB, BB). Set what each earlier player did (for example BTN: Raise 2.5, SB: Fold) to see the next player's strategy. The outlined dropdown is the player to act. You can also click the actions on the right, and the path above the grid lets you go back.</li>
+<li>The percentage next to each action is how often the player takes it across all hands they would have there.</li>
+</ul>
+<p><b>Five and six players:</b> to keep solving fast, nobody may limp (just call the big blind) except the small blind completing and the big blind checking. Players must fold, raise or go all-in. With fewer players limping is allowed.</p>
+<p><b>Limits:</b> this is a simplified model. Hands that are not folded or all-in are settled by showdown, with no betting after the flop, so position and post-flop skill are not valued. The solver is sampled, so rare spots are noisy. Use it for intuition, not as exact truth.</p>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const COLORS=['#3b82f6','#22c55e','#ef4444','#7f1d1d'];
+const DRAW=[3,2,1,0]; // draw position by kind (fold, call, raise, all-in): all-in far left, then raise, call, fold far right
+let T=null,key='',cur=0,data=null,timer=null;
+const grid=$('grid');
+for(let k=0;k<169;k++){const c=document.createElement('div');c.className='cell';c.innerHTML='<span></span>';
+  c.onmouseenter=()=>tip(k);grid.appendChild(c)}
+
+const POS={2:['SB','BB'],3:['BTN','SB','BB'],4:['CO','BTN','SB','BB'],5:['HJ','CO','BTN','SB','BB'],6:['UTG','HJ','CO','BTN','SB','BB']};
+// Draws the table. After a solve it also shows what each seat did in the line being viewed.
+function renderTable(){
+  const n=+$('players').value,names=POS[n],live=T&&T.players===n&&data;
+  const status=names.map(p=>p==='SB'?'Blind 0.5':p==='BB'?'Blind 1':'');
+  const folded=names.map(()=>false);let acting=-1;
+  if(live){
+    path(cur).slice(1).forEach(id=>{
+      const [pos,...rest]=T.nodes[id].via.split(': '),i=names.indexOf(pos),label=rest.join(': ');
+      if(i>=0){status[i]=label;folded[i]=label==='Fold'}
+    });
+    acting=T.nodes[cur].player;
+  }
+  const cx=300,cy=160,btn=n===2?0:n-3;
+  let out=`<ellipse cx="${cx}" cy="${cy}" rx="200" ry="95" fill="#3b2a1a"/><ellipse cx="${cx}" cy="${cy}" rx="188" ry="83" fill="#1d5c43"/>
+    <text x="${cx}" y="${cy+5}" text-anchor="middle" fill="#ffffff55" font-size="16">${n}-handed</text>`;
+  names.forEach((name,k)=>{
+    const th=Math.PI/2+2*Math.PI*(k+1)/n,x=cx+235*Math.cos(th),y=cy+125*Math.sin(th);
+    const ix=(f)=>(x+(cx-x)*f).toFixed(1),iy=(f)=>(y+(cy-y)*f).toFixed(1);
+    const stroke=k===acting?'#22c55e':'#38434f';
+    out+=`<g opacity="${folded[k]?0.4:1}"><rect x="${x-48}" y="${y-23}" width="96" height="46" rx="10" fill="#262f3b" stroke="${stroke}" stroke-width="${k===acting?3:1.5}"/>
+      <text x="${x}" y="${y-3}" text-anchor="middle" fill="#e6e9ee" font-size="14" font-weight="700">${name}</text>
+      <text x="${x}" y="${y+13}" text-anchor="middle" fill="${k===acting?'#22c55e':'#8b96a5'}" font-size="11">${k===acting?'To act':status[k]}</text></g>`;
+    if(k===btn)out+=`<circle cx="${ix(0.3)}" cy="${iy(0.3)}" r="10" fill="#f5f5f5"/><text x="${ix(0.3)}" y="${(+iy(0.3)+4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#111">D</text>`;
+    if(name==='SB'||name==='BB')out+=`<circle cx="${ix(0.42)}" cy="${iy(0.42)}" r="9" fill="${name==='SB'?'#f5a623':'#e8c14a'}"/>`;
+  });
+  $('table').innerHTML=out;
+  $('tablecap').textContent='Seats are in clockwise order of action. D = dealer button, yellow chips = blinds (SB 0.5, BB 1).'+(live?' Green outline = player to act, dimmed = folded.':'');
+}
+$('players').onchange=renderTable;
+renderTable();
+$('stack').oninput=()=>$('sv').textContent=$('stack').value+' bb';
+$('solve').onclick=solve;
+
+async function solve(){
+  clearTimeout(timer);
+  const p=$('players').value,s=$('stack').value;const it=parseFloat($('iters').value)||20;
+  key=`players=${p}&stack=${s}&iterations=${Math.round(it*1e6)}`;
+  $('solve').disabled=true;$('barw').hidden=false;$('msg').textContent='Solving…';
+  poll(key);
+}
+async function poll(k){
+  const r=await (await fetch('/api/solve?'+k)).json();
+  if(k!==key)return;
+  if(r.status==='solving'){$('bar').style.width=(r.progress*100)+'%';timer=setTimeout(()=>poll(k),400);return}
+  $('solve').disabled=false;$('barw').hidden=true;$('msg').textContent='';
+  T=r;$('view').hidden=false;setup();
+}
+function path(id){const a=[];for(let n=id;n!=null;n=T.nodes[n].parent)a.unshift(n);return a}
+function spotLabel(id){const v=path(id).slice(1).map(n=>T.nodes[n].via);return v.length?v.join(' → '):'First to act'}
+function setup(){goTo(0)}
+
+// One dropdown per party showing that party's first action in the current line.
+// Changing it jumps to the decision right after that action. The party to act now shows "To act…".
+function renderParties(){
+  const ids=path(cur),box=$('parties');box.innerHTML='';
+  T.positions.forEach((name,p)=>{
+    const k=ids.findIndex(id=>T.nodes[id].player===p);
+    const label=document.createElement('label'),sel=document.createElement('select');
+    label.append(name+' ',sel);
+    if(k<0){sel.innerHTML='<option>—</option>';sel.disabled=true}
+    else{
+      const node=T.nodes[ids[k]],acting=ids[k]===cur,next=ids[k+1];
+      sel.innerHTML=(acting?'<option value="">To act…</option>':'')+node.acts.map(a=>{
+        const ends=T.nodes[a.child].player<0;
+        return `<option value="${a.child}"${ends?' disabled':''}${a.child===next?' selected':''}>${a.label.replace(/^[A-Z]+: /,'')}${ends?' (hand ends)':''}</option>`;
+      }).join('');
+      sel.onchange=()=>{if(sel.value!=='')goTo(+sel.value)};
+      if(acting)label.style.outline='2px solid var(--call)',label.style.outlineOffset='4px',label.style.borderRadius='6px';
+    }
+    box.appendChild(label);
+  });
+}
+
+async function goTo(id){
+  const r=await fetch(`/api/node?${key}&id=${id}`);if(!r.ok)return;
+  data=await r.json();cur=id;
+  render();
+}
+function render(){
+  const n=T.nodes[cur],A=n.acts.length,pos=T.positions[n.player];
+  // breadcrumbs
+  const ids=path(cur);
+  $('crumbs').innerHTML='';
+  ids.forEach((id,i)=>{
+    const b=document.createElement('button');b.textContent=i===0?'Start':T.nodes[id].via;
+    b.disabled=id===cur;b.onclick=()=>goTo(id);$('crumbs').appendChild(b);
+  });
+  renderParties();
+  renderTable();
+  $('who').textContent=pos+' to act';
+  $('facing').textContent=cur===0?'First to act':'After: '+spotLabel(cur);
+  // grid
+  [...grid.children].forEach((c,k)=>{
+    const f=data.strat.slice(k*A,k*A+A);let acc=0;const stops=[];
+    // left to right: all-in, raise, call, fold
+    const order=[...f.keys()].sort((a,b)=>DRAW[n.acts[a].kind]-DRAW[n.acts[b].kind]);
+    order.forEach(a=>{const x=f[a];stops.push(`${COLORS[n.acts[a].kind]} ${acc*100}% ${(acc+x)*100}%`);acc+=x});
+    c.style.background=`linear-gradient(to right,${stops.join(',')})`;
+    c.firstChild.textContent=T.names[k];
+    c.classList.toggle('dim',data.reach[k]<0.02);
+  });
+  // actions
+  $('acts').innerHTML='';
+  n.acts.forEach((a,i)=>{
+    const child=T.nodes[a.child],b=document.createElement('button');b.className='act';
+    b.disabled=child.player<0;
+    b.innerHTML=`<span class="sw k${a.kind}"></span>${a.label}<b>${(data.freq[i]*100).toFixed(1)}%</b>`;
+    b.title=child.player<0?'Hand ends here':'Go to next decision';
+    b.onclick=()=>goTo(a.child);$('acts').appendChild(b);
+  });
+}
+function tip(k){
+  if(!data)return;const n=T.nodes[cur],A=n.acts.length;
+  const parts=n.acts.map((a,i)=>`${a.label} <b>${(data.strat[k*A+i]*100).toFixed(0)}%</b>`).join(' · ');
+  $('tip').innerHTML=`<b>${T.names[k]}</b> — ${parts} <span class="mut">(reach ${(data.reach[k]*100).toFixed(0)}%)</span>`;
+}
+</script></body></html>

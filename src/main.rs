@@ -1,0 +1,139 @@
+mod cards;
+mod eval;
+mod mccfr;
+mod tree;
+
+use mccfr::Solution;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use tree::{positions, NodeKind, Tree};
+
+enum Job {
+    Solving(Arc<AtomicUsize>, usize),
+    Done(Arc<Solution>),
+}
+type Key = (usize, u32, usize); // players, stack (bb), total iterations
+type Jobs = Arc<Mutex<HashMap<Key, Job>>>;
+static SOLVE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Default total iterations (summed over all threads). One iteration deals one hand for every player
+/// and updates each player once.
+const DEFAULT_ITERATIONS: usize = 20_000_000;
+const MIN_ITERATIONS: usize = 100_000;
+const MAX_ITERATIONS: usize = 500_000_000;
+
+fn arr(v: &[f32], d: usize) -> String {
+    let items: Vec<String> = v.iter().map(|x| format!("{:.*}", d, x)).collect();
+    format!("[{}]", items.join(","))
+}
+
+fn esc(s: &str) -> String { s.replace('\\', "\\\\").replace('"', "\\\"") }
+
+fn tree_json(sol: &Solution) -> String {
+    let t = &sol.tree;
+    let pos: Vec<String> = positions(t.n).iter().map(|p| format!("\"{p}\"")).collect();
+    let names: Vec<String> = (0..cards::N).map(|i| format!("\"{}\"", cards::class_name(i))).collect();
+    let mut nodes = Vec::new();
+    for (i, nd) in t.nodes.iter().enumerate() {
+        let parent = nd.parent.map(|p| p.to_string()).unwrap_or("null".into());
+        match &nd.kind {
+            NodeKind::Decision { player, acts, children } => {
+                let a: Vec<String> = acts.iter().zip(children).map(|(a, c)| {
+                    format!("{{\"label\":\"{}\",\"kind\":{},\"child\":{c}}}", esc(&a.label), a.kind as u8)
+                }).collect();
+                nodes.push(format!("{{\"id\":{i},\"parent\":{parent},\"via\":\"{}\",\"player\":{player},\"acts\":[{}]}}", esc(&nd.via), a.join(",")));
+            }
+            NodeKind::Terminal { .. } => {
+                nodes.push(format!("{{\"id\":{i},\"parent\":{parent},\"via\":\"{}\",\"player\":-1,\"acts\":[]}}", esc(&nd.via)));
+            }
+        }
+    }
+    format!("{{\"status\":\"done\",\"players\":{},\"stack\":{},\"positions\":[{}],\"names\":[{}],\"nodes\":[{}]}}",
+        t.n, t.stack, pos.join(","), names.join(","), nodes.join(","))
+}
+
+fn node_json(sol: &Solution, id: usize) -> Option<String> {
+    let NodeKind::Decision { acts, .. } = &sol.tree.nodes.get(id)?.kind else { return None };
+    let a_n = acts.len();
+    let off = sol.base[id];
+    Some(format!("{{\"id\":{id},\"freq\":{},\"reach\":{},\"strat\":{}}}",
+        arr(&sol.freq[id], 4), arr(&sol.reach[id], 3), arr(&sol.strat[off..off + cards::N * a_n], 3)))
+}
+
+fn respond(s: &mut TcpStream, status: &str, ctype: &str, body: &str) {
+    let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+}
+
+fn param<T: std::str::FromStr>(q: &str, k: &str) -> Option<T> {
+    q.split('&').find_map(|kv| kv.strip_prefix(k)?.strip_prefix('='))?.parse().ok()
+}
+
+fn threads() -> usize { thread::available_parallelism().map(|n| n.get()).unwrap_or(4) }
+
+fn start_job(key: Key, jobs: &Jobs) {
+    let progress = Arc::new(AtomicUsize::new(0));
+    let per_thread = key.2.div_ceil(threads());
+    jobs.lock().unwrap().insert(key, Job::Solving(progress.clone(), per_thread * threads()));
+    let jobs = jobs.clone();
+    thread::spawn(move || {
+        let _g = SOLVE_LOCK.lock().unwrap();
+        let t0 = std::time::Instant::now();
+        let tree = Tree::build(key.0, key.1 as f32);
+        let sol = mccfr::solve(tree, per_thread, threads(), &progress);
+        eprintln!("solved players={} stack={}bb iterations={} in {:.1?}", key.0, key.1, per_thread * threads(), t0.elapsed());
+        jobs.lock().unwrap().insert(key, Job::Done(Arc::new(sol)));
+    });
+}
+
+fn handle(mut s: TcpStream, jobs: Jobs) {
+    let mut line = String::new();
+    if BufReader::new(&s).read_line(&mut line).is_err() { return; }
+    let target = line.split_whitespace().nth(1).unwrap_or("/");
+    let (path, q) = target.split_once('?').unwrap_or((target, ""));
+    let players: usize = param(q, "players").unwrap_or(3).clamp(2, 6);
+    let stack: u32 = param::<f32>(q, "stack").unwrap_or(25.0).round().clamp(3.0, 100.0) as u32;
+    let iterations: usize = param::<f64>(q, "iterations").map(|v| v as usize).unwrap_or(DEFAULT_ITERATIONS).clamp(MIN_ITERATIONS, MAX_ITERATIONS);
+    let key = (players, stack, iterations);
+    match path {
+        "/" => respond(&mut s, "200 OK", "text/html; charset=utf-8", include_str!("web/index.html")),
+        "/api/solve" => {
+            let body = {
+                let g = jobs.lock().unwrap();
+                match g.get(&key) {
+                    Some(Job::Done(sol)) => tree_json(sol),
+                    Some(Job::Solving(p, total)) => format!("{{\"status\":\"solving\",\"progress\":{:.3}}}", (p.load(Relaxed) as f32 / *total as f32).min(1.0)),
+                    None => {
+                        drop(g);
+                        start_job(key, &jobs);
+                        "{\"status\":\"solving\",\"progress\":0}".to_string()
+                    }
+                }
+            };
+            respond(&mut s, "200 OK", "application/json", &body);
+        }
+        "/api/node" => {
+            let sol = match jobs.lock().unwrap().get(&key) { Some(Job::Done(s)) => Some(s.clone()), _ => None };
+            let body = sol.and_then(|sol| node_json(&sol, param(q, "id").unwrap_or(usize::MAX)));
+            match body {
+                Some(b) => respond(&mut s, "200 OK", "application/json", &b),
+                None => respond(&mut s, "404 Not Found", "application/json", "{}"),
+            }
+        }
+        _ => respond(&mut s, "404 Not Found", "text/plain", "not found"),
+    }
+}
+
+fn main() {
+    let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
+    let listener = TcpListener::bind(format!("127.0.0.1:{port}")).expect("bind");
+    eprintln!("Preflop solver on http://127.0.0.1:{port}");
+    let jobs: Jobs = Arc::default();
+    for conn in listener.incoming().flatten() {
+        let j = jobs.clone();
+        thread::spawn(move || handle(conn, j));
+    }
+}
