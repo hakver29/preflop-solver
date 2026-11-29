@@ -37,8 +37,9 @@ input[type=range]{width:220px;vertical-align:middle}.big{font-weight:600;display
   <label title="Total number of sampled hands. More iterations give smoother, more accurate strategies but take longer. Time grows in proportion.">Iterations <select id="iters">
     <option value="1">1 million (fast)</option><option value="5">5 million</option><option value="10">10 million</option>
     <option value="20" selected>20 million (default)</option><option value="50">50 million</option>
-    <option value="100">100 million</option><option value="200">200 million (slow)</option></select> </label>
+    <option value="100">100 million</option><option value="200">200 million (slow)</option><option value="2000">2000 million (maximum, several minutes)</option></select> </label>
   <button class="primary" id="solve">Solve</button>
+  <span id="savebox" hidden><button id="loadbtn" hidden>Load saved result</button> <button id="savebtn" disabled>Save result</button> <span class="mut" id="savemsg"></span></span>
   <div class="bar" id="barw" hidden><i id="bar"></i></div><span class="mut" id="msg"></span>
 </div>
 
@@ -151,6 +152,31 @@ renderTable();
 $('stack').oninput=()=>$('sv').textContent=$('stack').value+' bb';
 $('solve').onclick=solve;
 
+// Save/load is offered only for the largest iteration setting, since those solves take minutes.
+const HUGE=2000;
+const query=()=>`players=${$('players').value}&stack=${$('stack').value}&iterations=${Math.round((parseFloat($('iters').value)||20)*1e6)}`;
+async function refreshSave(){
+  const huge=+$('iters').value===HUGE;
+  $('savebox').hidden=!huge;if(!huge)return;
+  $('savemsg').textContent='';
+  const r=await (await fetch('/api/saved?'+query())).json();
+  $('loadbtn').hidden=!r.saved;
+  $('savebtn').disabled=!(T&&key===query()&&!$('solve').disabled);
+}
+['players','iters'].forEach(id=>$(id).addEventListener('change',refreshSave));
+$('stack').addEventListener('change',refreshSave);
+$('savebtn').onclick=async()=>{
+  const r=await (await fetch('/api/save?'+key)).json();
+  $('savemsg').textContent=r.ok?'Saved to '+r.path:'Save failed: '+r.error;
+  if(r.ok)refreshSave();
+};
+$('loadbtn').onclick=async()=>{
+  const q=query(),r=await (await fetch('/api/load?'+q)).json();
+  if(r.status!=='done'){$('savemsg').textContent='Saved file not found or incompatible';return}
+  clearTimeout(timer);key=q;T=r;$('view').hidden=false;$('solve').disabled=false;$('barw').hidden=true;$('msg').textContent='';
+  setup();$('savemsg').textContent='Loaded saved result';$('savebtn').disabled=false;
+};
+
 async function solve(){
   clearTimeout(timer);
   const p=$('players').value,s=$('stack').value;const it=parseFloat($('iters').value)||20;
@@ -163,23 +189,25 @@ async function poll(k){
   if(k!==key)return;
   if(r.status==='solving'){$('bar').style.width=(r.progress*100)+'%';timer=setTimeout(()=>poll(k),400);return}
   $('solve').disabled=false;$('barw').hidden=true;$('msg').textContent='';
-  T=r;$('view').hidden=false;setup();
+  T=r;$('view').hidden=false;setup();refreshSave();
 }
 function path(id){const a=[];for(let n=id;n!=null;n=T.nodes[n].parent)a.unshift(n);return a}
 function spotLabel(id){const v=path(id).slice(1).map(n=>T.nodes[n].via);return v.length?v.join(' → '):'First to act'}
 function setup(){goTo(0)}
 
-// One dropdown per party showing that party's first action in the current line.
-// Changing it jumps to the decision right after that action. The party to act now shows "To act…".
+// One dropdown per decision on the current line: first one per party, then extra ones whenever
+// a party has to respond again (for example BTN opens, BB 3-bets, so BTN gets a second dropdown).
+// Changing a dropdown jumps to the decision right after that action. The party to act now shows "To act…".
 function renderParties(){
   const ids=path(cur),box=$('parties');box.innerHTML='';
-  T.positions.forEach((name,p)=>{
-    const k=ids.findIndex(id=>T.nodes[id].player===p);
+  const seen={},items=[];
+  ids.forEach((id,k)=>{const p=T.nodes[id].player;if(p<0)return;seen[p]=(seen[p]||0)+1;items.push({p,k,n:seen[p]})});
+  const mk=(name,it)=>{
     const label=document.createElement('label'),sel=document.createElement('select');
     label.append(name+' ',sel);
-    if(k<0){sel.innerHTML='<option>—</option>';sel.disabled=true}
+    if(!it){sel.innerHTML='<option>—</option>';sel.disabled=true}
     else{
-      const node=T.nodes[ids[k]],acting=ids[k]===cur,next=ids[k+1];
+      const node=T.nodes[ids[it.k]],acting=ids[it.k]===cur,next=ids[it.k+1];
       sel.innerHTML=(acting?'<option value="">To act…</option>':'')+node.acts.map(a=>{
         const ends=T.nodes[a.child].player<0;
         return `<option value="${a.child}"${ends?' disabled':''}${a.child===next?' selected':''}>${a.label.replace(/^[A-Z]+: /,'')}${ends?' (hand ends)':''}</option>`;
@@ -188,7 +216,9 @@ function renderParties(){
       if(acting)label.style.outline='2px solid var(--call)',label.style.outlineOffset='4px',label.style.borderRadius='6px';
     }
     box.appendChild(label);
-  });
+  };
+  T.positions.forEach((name,p)=>mk(name,items.find(i=>i.p===p&&i.n===1)));
+  items.filter(i=>i.n>1).forEach(it=>mk(`${T.positions[it.p]} (${it.n}${['st','nd','rd'][it.n-1]||'th'})`,it));
 }
 
 async function goTo(id){

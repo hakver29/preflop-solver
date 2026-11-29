@@ -177,7 +177,11 @@ pub fn solve(tree: Tree, iters_per_thread: usize, threads: usize, progress: &Ato
         }
     }
 
-    // Reach probabilities and overall action frequencies.
+    finish(tree, base, strat)
+}
+
+/// Builds a full solution (reach probabilities and overall action frequencies) from average strategies.
+pub fn finish(tree: Tree, base: Vec<usize>, strat: Vec<f32>) -> Solution {
     let mut reach = vec![Vec::new(); tree.nodes.len()];
     let mut freq = vec![Vec::new(); tree.nodes.len()];
     let mut stack = vec![(0usize, vec![vec![1f32; N]; tree.n])];

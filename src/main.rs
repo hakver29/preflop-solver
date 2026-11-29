@@ -24,7 +24,7 @@ static SOLVE_LOCK: Mutex<()> = Mutex::new(());
 /// and updates each player once.
 const DEFAULT_ITERATIONS: usize = 20_000_000;
 const MIN_ITERATIONS: usize = 100_000;
-const MAX_ITERATIONS: usize = 500_000_000;
+const MAX_ITERATIONS: usize = 2_000_000_000;
 
 fn arr(v: &[f32], d: usize) -> String {
     let items: Vec<String> = v.iter().map(|x| format!("{:.*}", d, x)).collect();
@@ -72,6 +72,30 @@ fn param<T: std::str::FromStr>(q: &str, k: &str) -> Option<T> {
     q.split('&').find_map(|kv| kv.strip_prefix(k)?.strip_prefix('='))?.parse().ok()
 }
 
+fn save_dir() -> std::path::PathBuf { std::env::var("SAVE_DIR").unwrap_or_else(|_| "saves".into()).into() }
+
+fn save_path(key: Key) -> std::path::PathBuf {
+    save_dir().join(format!("p{}_s{}bb_i{}.strat", key.0, key.1, key.2))
+}
+
+/// Writes the average strategies as raw little-endian f32 values. Everything else is rebuilt on load.
+fn save_solution(key: Key, sol: &Solution) -> std::io::Result<()> {
+    std::fs::create_dir_all(save_dir())?;
+    let bytes: Vec<u8> = sol.strat.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let tmp = save_path(key).with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(tmp, save_path(key))
+}
+
+fn load_solution(key: Key) -> Option<Solution> {
+    let bytes = std::fs::read(save_path(key)).ok()?;
+    let tree = Tree::build(key.0, key.1 as f32);
+    let (base, total) = mccfr::layout(&tree);
+    if bytes.len() != total * 4 { return None; }
+    let strat = bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    Some(mccfr::finish(tree, base, strat))
+}
+
 fn threads() -> usize { thread::available_parallelism().map(|n| n.get()).unwrap_or(4) }
 
 fn start_job(key: Key, jobs: &Jobs) {
@@ -112,6 +136,32 @@ fn handle(mut s: TcpStream, jobs: Jobs) {
                         "{\"status\":\"solving\",\"progress\":0}".to_string()
                     }
                 }
+            };
+            respond(&mut s, "200 OK", "application/json", &body);
+        }
+        "/api/saved" => {
+            let saved = save_path(key).is_file();
+            respond(&mut s, "200 OK", "application/json", &format!("{{\"saved\":{saved}}}"));
+        }
+        "/api/save" => {
+            let sol = match jobs.lock().unwrap().get(&key) { Some(Job::Done(s)) => Some(s.clone()), _ => None };
+            let body = match sol {
+                None => "{\"ok\":false,\"error\":\"Nothing solved for this setting yet\"}".to_string(),
+                Some(sol) => match save_solution(key, &sol) {
+                    Ok(()) => format!("{{\"ok\":true,\"path\":\"{}\"}}", esc(&save_path(key).display().to_string())),
+                    Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e.to_string())),
+                },
+            };
+            respond(&mut s, "200 OK", "application/json", &body);
+        }
+        "/api/load" => {
+            let body = match load_solution(key) {
+                Some(sol) => {
+                    let body = tree_json(&sol);
+                    jobs.lock().unwrap().insert(key, Job::Done(Arc::new(sol)));
+                    body
+                }
+                None => "{\"status\":\"missing\"}".to_string(),
             };
             respond(&mut s, "200 OK", "application/json", &body);
         }
