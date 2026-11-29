@@ -9,6 +9,32 @@ use std::thread;
 const NONE: u32 = u32::MAX;
 const MAX_A: usize = 4;
 
+/// Which weighting scheme the sampled CFR uses.
+/// - `Mccfr`: plain external sampling, uniform weights, averaging starts after the first third.
+/// - `Linear`: regret updates and strategy averaging are both weighted by iteration number.
+/// - `Dcfr`: Discounted CFR with alpha=1.5, beta=0, gamma=2. Negative regrets are floored at zero (stronger than
+///   beta=0), positive regrets are discounted by t^1.5/(t^1.5+1) which is almost 1, so they are left undiscounted,
+///   and the average strategy is weighted by t^2.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Algo { Mccfr, Linear, Dcfr }
+
+impl Algo {
+    pub fn parse(s: &str) -> Option<Algo> {
+        match s { "mccfr" => Some(Algo::Mccfr), "linear" => Some(Algo::Linear), "dcfr" => Some(Algo::Dcfr), _ => None }
+    }
+    pub fn name(self) -> &'static str {
+        match self { Algo::Mccfr => "mccfr", Algo::Linear => "linear", Algo::Dcfr => "dcfr" }
+    }
+    /// (regret weight, strategy weight, whether averaging is on) for progress `x` in (0, 1].
+    fn weights(self, x: f32) -> (f32, f32, bool) {
+        match self {
+            Algo::Mccfr => (1.0, 1.0, x > 1.0 / 3.0),
+            Algo::Linear => (x, x, true),
+            Algo::Dcfr => (1.0, x * x, true),
+        }
+    }
+}
+
 pub struct Solution {
     pub tree: Tree,
     pub base: Vec<usize>,        // offset into strat per decision node
@@ -44,6 +70,8 @@ struct Ctx<'a> {
     score: [u32; MAX_P],
     rng: Rng,
     accumulate: bool,
+    rw: f32,
+    sw: f32,
 }
 
 impl Ctx<'_> {
@@ -86,13 +114,13 @@ impl Ctx<'_> {
                         ev += sigma[a] * v[a];
                     }
                     for a in 0..a_n {
-                        let r = (ld(&self.regret[off + a]) + v[a] - ev).max(0.0);
+                        let r = (ld(&self.regret[off + a]) + self.rw * (v[a] - ev)).max(0.0);
                         st(&self.regret[off + a], r);
                     }
                     ev
                 } else {
                     if self.accumulate {
-                        for a in 0..a_n { st(&self.ssum[off + a], ld(&self.ssum[off + a]) + sigma[a]); }
+                        for a in 0..a_n { st(&self.ssum[off + a], ld(&self.ssum[off + a]) + self.sw * sigma[a]); }
                     }
                     let mut u = self.rng.unit();
                     let mut pick = a_n - 1;
@@ -134,7 +162,7 @@ pub fn layout(tree: &Tree) -> (Vec<usize>, usize) {
     (base, total)
 }
 
-pub fn solve(tree: Tree, iters_per_thread: usize, threads: usize, progress: &AtomicUsize) -> Solution {
+pub fn solve(tree: Tree, algo: Algo, iters_per_thread: usize, threads: usize, progress: &AtomicUsize) -> Solution {
     let (base, total) = layout(&tree);
     let regret: Vec<AtomicU32> = (0..total).map(|_| AtomicU32::new(0)).collect();
     let ssum: Vec<AtomicU32> = (0..total).map(|_| AtomicU32::new(0)).collect();
@@ -147,11 +175,11 @@ pub fn solve(tree: Tree, iters_per_thread: usize, threads: usize, progress: &Ato
                     tree, base, regret, ssum,
                     class: [0; MAX_P], cards: [[0; 2]; MAX_P], board: [0; 5], score: [NONE; MAX_P],
                     rng: Rng(0x9E3779B97F4A7C15 ^ ((t as u64 + 1) * 0xD1B54A32D192ED03)),
-                    accumulate: false,
+                    accumulate: false, rw: 1.0, sw: 1.0,
                 };
                 let mut deck: [u8; 52] = std::array::from_fn(|i| i as u8);
                 for it in 0..iters_per_thread {
-                    ctx.accumulate = it >= iters_per_thread / 3;
+                    (ctx.rw, ctx.sw, ctx.accumulate) = algo.weights((it + 1) as f32 / iters_per_thread as f32);
                     for trav in 0..tree.n {
                         ctx.deal(&mut deck);
                         ctx.traverse(0, trav);

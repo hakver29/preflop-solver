@@ -34,6 +34,7 @@ input[type=range]{width:220px;vertical-align:middle}.big{font-weight:600;display
 <div class="panel ctl">
   <label>Players <select id="players"><option value="6">6 (UTG, HJ, CO, BTN, SB, BB)</option><option value="5">5 (HJ, CO, BTN, SB, BB)</option><option value="4">4 (CO, BTN, SB, BB)</option><option value="3" selected>3 (BTN, SB, BB)</option><option value="2">2 (SB, BB)</option></select></label>
   <label>Stack <input id="stack" type="range" min="3" max="100" step="1" value="25"> <span class="big" id="sv">25 bb</span></label>
+  <label title="Algorithm used to solve. Linear and Discounted CFR weight later iterations more heavily, which usually converges faster for the same number of iterations.">Algorithm <select id="algo"><option value="mccfr">MCCFR (plain)</option><option value="linear">Linear CFR</option><option value="dcfr" selected>Discounted CFR</option></select></label>
   <label title="Total number of sampled hands. More iterations give smoother, more accurate strategies but take longer. Time grows in proportion.">Iterations <select id="iters">
     <option value="1">1 million (fast)</option><option value="5">5 million</option><option value="10">10 million</option>
     <option value="20" selected>20 million (default)</option><option value="50">50 million</option>
@@ -154,7 +155,7 @@ $('solve').onclick=solve;
 
 // Save/load is offered only for the largest iteration setting, since those solves take minutes.
 const HUGE=2000;
-const query=()=>`players=${$('players').value}&stack=${$('stack').value}&iterations=${Math.round((parseFloat($('iters').value)||20)*1e6)}`;
+const query=()=>`players=${$('players').value}&stack=${$('stack').value}&iterations=${Math.round((parseFloat($('iters').value)||20)*1e6)}&algo=${$('algo').value}`;
 async function refreshSave(){
   const huge=+$('iters').value===HUGE;
   $('savebox').hidden=!huge;if(!huge)return;
@@ -163,7 +164,7 @@ async function refreshSave(){
   $('loadbtn').hidden=!r.saved;
   $('savebtn').disabled=!(T&&key===query()&&!$('solve').disabled);
 }
-['players','iters'].forEach(id=>$(id).addEventListener('change',refreshSave));
+['players','iters','algo'].forEach(id=>$(id).addEventListener('change',refreshSave));
 $('stack').addEventListener('change',refreshSave);
 $('savebtn').onclick=async()=>{
   const r=await (await fetch('/api/save?'+key)).json();
@@ -180,7 +181,7 @@ $('loadbtn').onclick=async()=>{
 async function solve(){
   clearTimeout(timer);
   const p=$('players').value,s=$('stack').value;const it=parseFloat($('iters').value)||20;
-  key=`players=${p}&stack=${s}&iterations=${Math.round(it*1e6)}`;
+  key=`players=${p}&stack=${s}&iterations=${Math.round(it*1e6)}&algo=${$('algo').value}`;
   $('solve').disabled=true;$('barw').hidden=false;$('msg').textContent='Solving…';
   poll(key);
 }

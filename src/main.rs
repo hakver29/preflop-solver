@@ -3,7 +3,7 @@ mod eval;
 mod mccfr;
 mod tree;
 
-use mccfr::Solution;
+use mccfr::{Algo, Solution};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -16,7 +16,7 @@ enum Job {
     Solving(Arc<AtomicUsize>, usize),
     Done(Arc<Solution>),
 }
-type Key = (usize, u32, usize); // players, stack (bb), total iterations
+type Key = (usize, u32, usize, Algo); // players, stack (bb), total iterations, algorithm
 type Jobs = Arc<Mutex<HashMap<Key, Job>>>;
 static SOLVE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -75,7 +75,7 @@ fn param<T: std::str::FromStr>(q: &str, k: &str) -> Option<T> {
 fn save_dir() -> std::path::PathBuf { std::env::var("SAVE_DIR").unwrap_or_else(|_| "saves".into()).into() }
 
 fn save_path(key: Key) -> std::path::PathBuf {
-    save_dir().join(format!("p{}_s{}bb_i{}.strat", key.0, key.1, key.2))
+    save_dir().join(format!("p{}_s{}bb_i{}_{}.strat", key.0, key.1, key.2, key.3.name()))
 }
 
 /// Writes the average strategies as raw little-endian f32 values. Everything else is rebuilt on load.
@@ -107,8 +107,8 @@ fn start_job(key: Key, jobs: &Jobs) {
         let _g = SOLVE_LOCK.lock().unwrap();
         let t0 = std::time::Instant::now();
         let tree = Tree::build(key.0, key.1 as f32);
-        let sol = mccfr::solve(tree, per_thread, threads(), &progress);
-        eprintln!("solved players={} stack={}bb iterations={} in {:.1?}", key.0, key.1, per_thread * threads(), t0.elapsed());
+        let sol = mccfr::solve(tree, key.3, per_thread, threads(), &progress);
+        eprintln!("solved players={} stack={}bb algo={} iterations={} in {:.1?}", key.0, key.1, key.3.name(), per_thread * threads(), t0.elapsed());
         jobs.lock().unwrap().insert(key, Job::Done(Arc::new(sol)));
     });
 }
@@ -121,7 +121,8 @@ fn handle(mut s: TcpStream, jobs: Jobs) {
     let players: usize = param(q, "players").unwrap_or(3).clamp(2, 6);
     let stack: u32 = param::<f32>(q, "stack").unwrap_or(25.0).round().clamp(3.0, 100.0) as u32;
     let iterations: usize = param::<f64>(q, "iterations").map(|v| v as usize).unwrap_or(DEFAULT_ITERATIONS).clamp(MIN_ITERATIONS, MAX_ITERATIONS);
-    let key = (players, stack, iterations);
+    let algo = param::<String>(q, "algo").and_then(|a| Algo::parse(&a)).unwrap_or(Algo::Mccfr);
+    let key = (players, stack, iterations, algo);
     match path {
         "/" => respond(&mut s, "200 OK", "text/html; charset=utf-8", include_str!("web/index.html")),
         "/api/solve" => {
