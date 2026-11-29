@@ -27,7 +27,19 @@ input[type=range]{width:220px;vertical-align:middle}.big{font-weight:600;display
 .help p,.help ul{margin:4px 0;color:#c4cbd6}.help ul{padding-left:20px}.help b{color:var(--fg)}
 .mut{color:var(--mut)}
 #table{display:block;width:100%;max-width:640px;margin:0 auto}
+.nav{display:flex;gap:4px;align-items:center;margin:-24px -24px 20px;padding:0 24px;background:var(--panel);border-bottom:1px solid #38434f}
+.nav .brand{font-weight:700;margin-right:20px;padding:14px 0}
+.nav a{color:var(--mut);text-decoration:none;padding:14px 14px;border-bottom:2px solid transparent}
+.nav a:hover{color:var(--fg)}.nav a.active{color:var(--fg);border-bottom-color:var(--call)}
+input[type=text]{background:#262f3b;color:var(--fg);border:1px solid #38434f;border-radius:6px;padding:6px 10px;font:inherit}
+.orow{display:flex;gap:12px;align-items:center;margin:8px 0;flex-wrap:wrap}.orow label{min-width:70px}
+.obar{display:flex;height:14px;border-radius:4px;overflow:hidden;background:#262f3b;width:260px}
+.obar i{display:block;height:100%}.obar .w{background:var(--call)}.obar .t{background:#eab308}
+.ores{display:grid;grid-template-columns:80px 70px 70px 70px 260px;gap:8px 12px;align-items:center;margin-top:12px}
+.ores .hd{color:var(--mut);font-size:12px}.err{color:#f87171}
 </style></head><body>
+<nav class="nav"><span class="brand">Poker Tools</span><a href="#solver" id="nav-solver">Preflop Solver</a><a href="#odds" id="nav-odds">Odds Calculator</a></nav>
+<div id="page-solver">
 <h1>Preflop Solver</h1>
 <p class="sub">Approximate equilibrium strategies for 2- to 6-handed preflop play with raising (open, 3-bet, 4-bet, all-in). Solved with Monte Carlo CFR.</p>
 
@@ -110,8 +122,96 @@ input[type=range]{width:220px;vertical-align:middle}.big{font-weight:600;display
 <p><b>Limits:</b> this is a simplified model. Hands that are not folded or all-in are settled by showdown, with no betting after the flop, so position and post-flop skill are not valued. The solver is sampled, so rare spots are noisy. Use it for intuition, not as exact truth.</p>
 </div>
 
+</div>
+
+<div id="page-odds" hidden>
+<h1>Odds Calculator</h1>
+<p class="sub">Exact win and tie chances for 2 to 6 hands, with an optional board. Every possible remaining board is enumerated.</p>
+<div class="panel">
+  <div id="orows"></div>
+  <div class="orow"><button id="oadd">Add player</button><button id="orem">Remove player</button></div>
+  <div class="orow"><label for="oboard">Board</label><input type="text" id="oboard" placeholder="empty, or 3 to 5 cards, e.g. Qs 7h 2c" size="32"></div>
+  <div class="orow">
+    <label for="ohero">You are</label><select id="ohero"></select>
+    <label for="opot" title="Chips already in the middle, before the bet you face. Any unit works as long as pot and bet use the same one.">Pot</label><input type="number" id="opot" min="0" step="any" value="10" style="width:90px">
+    <label for="obet" title="The bet you have to match. Use 0 if nobody has bet and you are first to act or can check.">Bet to call</label><input type="number" id="obet" min="0" step="any" value="5" style="width:90px">
+  </div>
+  <div class="orow"><button class="primary" id="ocalc">Calculate</button><span class="mut" id="omsg"></span></div>
+  <div id="orec"></div>
+  <div id="ores"></div>
+</div>
+<div class="panel help"><h2>How to use</h2>
+<p>Pick which player is you, then enter the <b>pot</b> and the <b>bet to call</b> (0 if nobody has bet). The calculator compares your equity with the equity you need to break even on a call (<b>pot odds</b> = bet ÷ (pot + bet)) and recommends <b>fold</b>, <b>call</b>, <b>raise</b>, <b>bet</b> or <b>check</b>. A strong hand, whose equity is well above its fair share of the pot, is worth betting or raising for value. This is a guideline: it assumes the other players hold exactly the hands you typed and ignores later betting rounds and bluffing.</p>
+<p>Write each hand as two cards: a rank (<b>2-9, T, J, Q, K, A</b>) and a suit (<b>c</b> clubs, <b>d</b> diamonds, <b>h</b> hearts, <b>s</b> spades), for example <b>AsKh</b> or <b>Td9d</b>. Leave the board empty for a preflop matchup, or enter the 3 flop cards, 4 with the turn, or all 5 with the river. <b>Win</b> is how often that hand has the best hand alone, <b>Tie</b> how often it shares the pot, and <b>Equity</b> is win plus its share of ties.</p></div>
+</div>
+
 <script>
 const $=id=>document.getElementById(id);
+// Navbar: each page is shown by the URL hash.
+function route(){
+  const odds=location.hash==='#odds';
+  $('page-solver').hidden=odds;$('page-odds').hidden=!odds;
+  $('nav-solver').classList.toggle('active',!odds);$('nav-odds').classList.toggle('active',odds);
+  document.title=odds?'Odds Calculator':'Preflop Solver';
+}
+window.addEventListener('hashchange',route);
+// Odds calculator
+const ODEF=['AsKs','QhQd','JcJd','9h8h','7c7d','AdTd'];let ohands=ODEF.slice(0,2);
+function orender(){
+  $('orows').innerHTML='';
+  ohands.forEach((h,i)=>{
+    const d=document.createElement('div');d.className='orow';
+    d.innerHTML=`<label for="oh${i}">Player ${i+1}</label><input type="text" id="oh${i}" size="10" maxlength="12" value="${h}">`;
+    d.lastChild.oninput=e=>{ohands[i]=e.target.value};d.lastChild.onkeydown=e=>{if(e.key==='Enter')ocalc()};
+    $('orows').appendChild(d);
+  });
+  $('oadd').disabled=ohands.length>=6;$('orem').disabled=ohands.length<=2;
+  const hero=Math.min(+$('ohero').value||0,ohands.length-1);
+  $('ohero').innerHTML=ohands.map((_,i)=>`<option value="${i}"${i===hero?' selected':''}>Player ${i+1}</option>`).join('');
+}
+// Recommendation from equity and pot odds. `eq` is the hero's equity (0..1) against the typed hands.
+function recommend(eq,n,pot,call){
+  const pc=x=>(x*100).toFixed(1)+'%',fair=1/n,value=fair+0.25*(1-fair);
+  if(call>0){
+    const need=call/(pot+call),ev=eq*(pot+call)-call,maxCall=eq<1?eq*pot/(1-eq):Infinity;
+    const odds=`Pot odds are ${((pot+call)/call).toFixed(2)} to 1, so you need ${pc(need)} equity to break even. You have ${pc(eq)}. Expected value of calling: ${ev>=0?'+':''}${ev.toFixed(2)}.`;
+    if(eq<need)return{act:'Fold',cls:'k0',why:`${odds} You are short, and would lose chips on average by calling.`};
+    if(eq>=value&&eq>=need+0.1)return{act:'Raise',cls:'k2',why:`${odds} Your equity is well above a fair share (${pc(fair)}) of the pot, so raise for value. You could still profitably call up to ${isFinite(maxCall)?maxCall.toFixed(2):'any amount'}.`};
+    return{act:'Call',cls:'k1',why:`${odds} Calling is profitable${isFinite(maxCall)?`, and stays profitable up to a bet of ${maxCall.toFixed(2)}`:''}.`};
+  }
+  if(eq>=value){
+    const size=pot*(eq>=0.75?1:2/3);
+    return{act:'Bet',cls:'k2',why:`You have ${pc(eq)} equity, well above a fair share (${pc(fair)}) with ${n} players. Bet for value, about ${size.toFixed(2)} (${eq>=0.75?'pot size':'two thirds of the pot'}).`};
+  }
+  return{act:'Check',cls:'k1',why:`You have ${pc(eq)} equity, not enough to bet for value (needs about ${pc(value)}). Check, and call a small bet if the pot odds allow it.`};
+}
+let olast=null;
+function showRec(){
+  if(!olast){$('orec').innerHTML='';return}
+  const h=Math.min(+$('ohero').value,olast.length-1),pot=Math.max(0,+$('opot').value||0),call=Math.max(0,+$('obet').value||0);
+  const r=recommend(olast[h].equity,olast.length,pot,call);
+  $('orec').innerHTML=`<div class="orow" style="align-items:flex-start;margin-top:12px"><span class="sw ${r.cls}" style="width:auto;height:auto;padding:8px 16px;font-size:18px;font-weight:700;border-radius:6px">${r.act}</span><span style="max-width:640px;line-height:1.5"><b>Player ${h+1}</b>: ${r.why}</span></div>`;
+}
+['ohero','opot','obet'].forEach(id=>$(id).addEventListener('input',showRec));
+$('oadd').onclick=()=>{ohands.push(ODEF[ohands.length]);olast=null;orender();showRec()};
+$('orem').onclick=()=>{ohands.pop();olast=null;orender();showRec()};
+$('oboard').onkeydown=e=>{if(e.key==='Enter')ocalc()};
+$('ocalc').onclick=ocalc;
+async function ocalc(){
+  const clean=s=>s.replace(/[^A-Za-z0-9]/g,'');
+  const q=`hands=${ohands.map(clean).join('-')}&board=${clean($('oboard').value)}`;
+  $('ocalc').disabled=true;$('omsg').textContent='Calculating…';$('omsg').className='mut';
+  const r=await (await fetch('/api/odds?'+q)).json();
+  $('ocalc').disabled=false;
+  if(!r.ok){$('omsg').textContent=r.error;$('omsg').className='err';$('ores').innerHTML='';olast=null;showRec();return}
+  olast=r.players;showRec();
+  $('omsg').textContent=`${r.boards.toLocaleString()} boards enumerated`;
+  const pc=x=>(x*100).toFixed(1)+'%';
+  $('ores').innerHTML='<div class="ores"><span class="hd">Hand</span><span class="hd">Win</span><span class="hd">Tie</span><span class="hd">Equity</span><span></span>'+
+    r.players.map((p,i)=>`<b>${clean(ohands[i]).replace(/(..)(..)/,'$1 $2')}</b><span>${pc(p.win)}</span><span>${pc(p.tie)}</span><b>${pc(p.equity)}</b><div class="obar"><i class="w" style="width:${p.win*100}%"></i><i class="t" style="width:${p.tie*100}%"></i></div>`).join('')+'</div>';
+}
+orender();route();
+
 const COLORS=['#3b82f6','#22c55e','#ef4444','#7f1d1d'];
 const DRAW=[3,2,1,0]; // draw position by kind (fold, call, raise, all-in): all-in far left, then raise, call, fold far right
 let T=null,key='',cur=0,data=null,timer=null;

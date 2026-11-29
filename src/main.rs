@@ -1,6 +1,7 @@
 mod cards;
 mod eval;
 mod mccfr;
+mod odds;
 mod tree;
 
 use mccfr::{Algo, Solution};
@@ -96,6 +97,27 @@ fn load_solution(key: Key) -> Option<Solution> {
     Some(mccfr::finish(tree, base, strat))
 }
 
+/// `hands` is one or more two-card hands separated by '-', for example "AsKh-QdQc". `board` is optional.
+fn odds_json(q: &str) -> String {
+    let fail = |e: String| format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e));
+    let hands: Result<Vec<[u8; 2]>, String> = param::<String>(q, "hands").unwrap_or_default().split('-').map(|h| {
+        let c = odds::parse_cards(h)?;
+        if c.len() != 2 { return Err(format!("Each player needs exactly 2 cards (got \"{h}\")")); }
+        Ok([c[0], c[1]])
+    }).collect();
+    let board = odds::parse_cards(&param::<String>(q, "board").unwrap_or_default());
+    match (hands, board) {
+        (Err(e), _) | (_, Err(e)) => fail(e),
+        (Ok(h), Ok(b)) => match odds::equity(&h, &b) {
+            Err(e) => fail(e),
+            Ok((res, total)) => {
+                let p: Vec<String> = res.iter().map(|r| format!("{{\"win\":{:.5},\"tie\":{:.5},\"equity\":{:.5}}}", r.win, r.tie, r.equity)).collect();
+                format!("{{\"ok\":true,\"boards\":{total},\"players\":[{}]}}", p.join(","))
+            }
+        },
+    }
+}
+
 fn threads() -> usize { thread::available_parallelism().map(|n| n.get()).unwrap_or(4) }
 
 fn start_job(key: Key, jobs: &Jobs) {
@@ -140,6 +162,7 @@ fn handle(mut s: TcpStream, jobs: Jobs) {
             };
             respond(&mut s, "200 OK", "application/json", &body);
         }
+        "/api/odds" => respond(&mut s, "200 OK", "application/json", &odds_json(q)),
         "/api/saved" => {
             let saved = save_path(key).is_file();
             respond(&mut s, "200 OK", "application/json", &format!("{{\"saved\":{saved}}}"));
