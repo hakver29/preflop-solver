@@ -20,6 +20,9 @@ pub fn parse_cards(s: &str) -> Result<Vec<u8>, String> {
     }).collect()
 }
 
+/// Name of a card, for example "As".
+pub fn card_name(c: u8) -> String { format!("{}{}", RANKS[(c / 4) as usize] as char, SUITS[(c % 4) as usize] as char) }
+
 /// Equity of each hand against the others, given 0 to 5 known board cards.
 /// Returns the results and the number of boards enumerated.
 pub fn equity(hands: &[[u8; 2]], board: &[u8]) -> Result<(Vec<Equity>, u64), String> {

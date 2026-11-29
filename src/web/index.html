@@ -38,7 +38,7 @@ input[type=text]{background:#262f3b;color:var(--fg);border:1px solid #38434f;bor
 .ores{display:grid;grid-template-columns:80px 70px 70px 70px 260px;gap:8px 12px;align-items:center;margin-top:12px}
 .ores .hd{color:var(--mut);font-size:12px}.err{color:#f87171}
 </style></head><body>
-<nav class="nav"><span class="brand">Poker Tools</span><a href="#solver" id="nav-solver">Preflop Solver</a><a href="#odds" id="nav-odds">Odds Calculator</a></nav>
+<nav class="nav"><span class="brand">Poker Tools</span><a href="#solver" id="nav-solver">Preflop Solver</a><a href="#postflop" id="nav-postflop">Postflop Solver</a><a href="#odds" id="nav-odds">Odds Calculator</a></nav>
 <div id="page-solver">
 <h1>Preflop Solver</h1>
 <p class="sub">Approximate equilibrium strategies for 2- to 6-handed preflop play with raising (open, 3-bet, 4-bet, all-in). Solved with Monte Carlo CFR.</p>
@@ -124,6 +124,40 @@ input[type=text]{background:#262f3b;color:var(--fg);border:1px solid #38434f;bor
 
 </div>
 
+<div id="page-postflop" hidden>
+<h1>Postflop Solver</h1>
+<p class="sub">Heads-up postflop strategies that start from the ranges of a preflop solution. Pick the preflop setting, choose a spot such as BTN raises and BB calls, enter a board and solve.</p>
+<div class="panel ctl">
+  <b>1. Preflop ranges</b>
+  <label>Players <select id="pfplayers"><option value="6">6</option><option value="5">5</option><option value="4">4</option><option value="3" selected>3</option><option value="2">2</option></select></label>
+  <label>Stack <input id="pfstack" type="range" min="3" max="100" step="1" value="25"> <span class="big" id="pfsv">25 bb</span></label>
+  <label>Algorithm <select id="pfalgo"><option value="mccfr">MCCFR (plain)</option><option value="linear">Linear CFR</option><option value="dcfr" selected>Discounted CFR</option></select></label>
+  <label>Iterations <select id="pfiters"><option value="1">1 million</option><option value="5">5 million</option><option value="10">10 million</option><option value="20" selected>20 million</option><option value="50">50 million</option><option value="100">100 million</option><option value="200">200 million</option><option value="2000">2000 million</option></select></label>
+  <button id="pfload">Find spots</button><span class="mut" id="pfloadmsg"></span>
+</div>
+<div class="panel ctl" id="pfsetup" hidden>
+  <b>2. Spot</b>
+  <label>Line <select id="pfspot"></select></label>
+  <label>Board <input type="text" id="pfboard" value="Qs 7h 2c" size="16" placeholder="3 to 5 cards"></label>
+  <label title="Number of solver passes. More is more accurate but slower.">Passes <select id="pfpasses"><option value="100">100 (fast)</option><option value="300" selected>300</option><option value="1000">1000</option><option value="3000">3000 (slow)</option></select></label>
+  <button class="primary" id="pfsolve">Solve</button>
+  <div class="bar" id="pfbarw" hidden><i id="pfbar"></i></div><span class="mut" id="pfmsg"></span>
+</div>
+<div id="pfview" hidden>
+  <div class="panel">
+    <div class="mut" id="pfinfo" style="margin-bottom:10px"></div>
+    <div class="crumbs" id="pfcrumbs"></div>
+    <div class="main">
+      <div><div class="grid" id="pfgrid"></div><div id="pftip" class="mut" style="margin-top:12px;min-height:20px">Hover a hand for details.</div></div>
+      <div class="side"><h2 id="pfwho"></h2><div class="mut" id="pffacing"></div><div id="pfacts" style="margin-top:10px"></div></div>
+    </div>
+  </div>
+</div>
+<div class="panel help"><h2>How it works</h2>
+<p>The ranges come from the <b>Preflop Solver</b>: for the line you pick, each hand's chance of ending up in the pot is the product of how often the preflop strategy took each action on the way. A preflop setting must be <b>solved on the Preflop Solver page</b> first (or saved there with the largest iteration setting, which is then loaded from disk). Only heads-up pots that reach the flop are listed, most common first. <b>OOP</b> is out of position (acts first after the flop) and <b>IP</b> is in position.</p>
+<p>The solver plays <b>one betting round</b> on the board you enter, with bets of about one third and three quarters of the pot, a raise to three times the bet, and all-in. Cards still to come are settled by showdown equity averaged over every possible runout, so later betting rounds and equity realization are not modelled. Hands whose range weight is below 1% are ignored. Enter 3 cards for the flop, 4 for the turn or 5 for the river, for example <b>Qs 7h 2c</b>. The colours are as on the preflop page: <span style="color:var(--call)">■</span> check or call, <span style="color:var(--raise)">■</span> bet or raise, <span style="color:var(--fold)">■</span> fold, <span style="color:var(--allin)">■</span> all-in.</p></div>
+</div>
+
 <div id="page-odds" hidden>
 <h1>Odds Calculator</h1>
 <p class="sub">Exact win and tie chances for 2 to 6 hands, with an optional board. Every possible remaining board is enumerated.</p>
@@ -149,10 +183,9 @@ input[type=text]{background:#262f3b;color:var(--fg);border:1px solid #38434f;bor
 const $=id=>document.getElementById(id);
 // Navbar: each page is shown by the URL hash.
 function route(){
-  const odds=location.hash==='#odds';
-  $('page-solver').hidden=odds;$('page-odds').hidden=!odds;
-  $('nav-solver').classList.toggle('active',!odds);$('nav-odds').classList.toggle('active',odds);
-  document.title=odds?'Odds Calculator':'Preflop Solver';
+  const pg=location.hash==='#odds'?'odds':location.hash==='#postflop'?'postflop':'solver';
+  for(const k of ['solver','postflop','odds']){$('page-'+k).hidden=k!==pg;$('nav-'+k).classList.toggle('active',k===pg)}
+  document.title={odds:'Odds Calculator',postflop:'Postflop Solver',solver:'Preflop Solver'}[pg];
 }
 window.addEventListener('hashchange',route);
 // Odds calculator
@@ -211,6 +244,76 @@ async function ocalc(){
     r.players.map((p,i)=>`<b>${clean(ohands[i]).replace(/(..)(..)/,'$1 $2')}</b><span>${pc(p.win)}</span><span>${pc(p.tie)}</span><b>${pc(p.equity)}</b><div class="obar"><i class="w" style="width:${p.win*100}%"></i><i class="t" style="width:${p.tie*100}%"></i></div>`).join('')+'</div>';
 }
 orender();route();
+
+// Postflop solver
+const pfgrid=$('pfgrid');
+for(let k=0;k<169;k++){const c=document.createElement('div');c.className='cell';c.innerHTML='<span></span>';c.onmouseenter=()=>pftip(k);pfgrid.appendChild(c)}
+let PT=null,pfkey='',pfcur=0,pfdata=null,pftimer=null;
+const pfpre=()=>`players=${$('pfplayers').value}&stack=${$('pfstack').value}&iterations=${Math.round((parseFloat($('pfiters').value)||20)*1e6)}&algo=${$('pfalgo').value}`;
+$('pfstack').oninput=()=>$('pfsv').textContent=$('pfstack').value+' bb';
+['pfplayers','pfstack','pfiters','pfalgo'].forEach(id=>$(id).addEventListener('change',()=>{$('pfsetup').hidden=true;$('pfloadmsg').textContent=''}));
+$('pfload').onclick=async()=>{
+  $('pfloadmsg').className='mut';$('pfloadmsg').textContent='Looking…';
+  const r=await (await fetch('/api/pf/spots?'+pfpre())).json();
+  if(!r.ok){$('pfloadmsg').textContent=r.error;$('pfloadmsg').className='err';$('pfsetup').hidden=true;return}
+  if(!r.spots.length){$('pfloadmsg').textContent='No heads-up postflop spots in this solution.';$('pfsetup').hidden=true;return}
+  $('pfloadmsg').textContent=`${r.spots.length} spots found`;
+  $('pfspot').innerHTML=r.spots.map(s=>`<option value="${s.id}">${s.label} — pot ${s.pot} bb, ${(s.prob*100).toFixed(1)}%</option>`).join('');
+  $('pfsetup').hidden=false;
+};
+$('pfboard').onkeydown=e=>{if(e.key==='Enter')pfsolve()};
+$('pfsolve').onclick=pfsolve;
+function pfsolve(){
+  clearTimeout(pftimer);
+  pfkey=`${pfpre()}&spot=${$('pfspot').value}&board=${$('pfboard').value.replace(/[^A-Za-z0-9]/g,'')}&pfiters=${$('pfpasses').value}`;
+  $('pfsolve').disabled=true;$('pfbarw').hidden=false;$('pfbar').style.width='0';
+  $('pfmsg').className='mut';$('pfmsg').textContent='Solving…';
+  pfpoll(pfkey);
+}
+async function pfpoll(k){
+  const r=await (await fetch('/api/pf/solve?'+k)).json();
+  if(k!==pfkey)return;
+  if(r.status==='solving'){$('pfbar').style.width=(r.progress*100)+'%';pftimer=setTimeout(()=>pfpoll(k),400);return}
+  $('pfsolve').disabled=false;$('pfbarw').hidden=true;
+  if(r.status==='error'){$('pfmsg').textContent=r.error;$('pfmsg').className='err';return}
+  $('pfmsg').textContent='';PT=r;$('pfview').hidden=false;
+  $('pfinfo').innerHTML=`<b>${r.players[0]}</b> (OOP) vs <b>${r.players[1]}</b> (IP) · ${r.label} · board <b>${r.board.join(' ')}</b> · pot ${r.pot} bb, stacks ${r.stack} bb behind`;
+  pfGo(0);
+}
+function pfPath(id){const a=[];for(let n=id;n!=null;n=PT.nodes[n].parent)a.unshift(n);return a}
+async function pfGo(id){
+  const r=await fetch(`/api/pf/node?${pfkey}&id=${id}`);if(!r.ok)return;
+  pfdata=await r.json();pfcur=id;pfRender();
+}
+function pfRender(){
+  const n=PT.nodes[pfcur],A=n.acts.length;
+  $('pfcrumbs').innerHTML='';
+  pfPath(pfcur).forEach((id,i)=>{
+    const b=document.createElement('button');b.textContent=i===0?'Start':PT.nodes[id].via;
+    b.disabled=id===pfcur;b.onclick=()=>pfGo(id);$('pfcrumbs').appendChild(b);
+  });
+  $('pfwho').textContent=`${PT.players[n.player]} (${['OOP','IP'][n.player]}) to act`;
+  $('pffacing').textContent=pfcur===0?'First to act':'After: '+pfPath(pfcur).slice(1).map(i=>PT.nodes[i].via).join(' → ');
+  [...pfgrid.children].forEach((c,k)=>{
+    const f=pfdata.strat.slice(k*A,k*A+A);let acc=0;const stops=[];
+    [...f.keys()].sort((a,b)=>DRAW[n.acts[a].kind]-DRAW[n.acts[b].kind]).forEach(a=>{stops.push(`${COLORS[n.acts[a].kind]} ${acc*100}% ${(acc+f[a])*100}%`);acc+=f[a]});
+    c.style.background=`linear-gradient(to right,${stops.join(',')})`;
+    c.firstChild.textContent=PT.names[k];
+    c.classList.toggle('dim',pfdata.reach[k]<0.02);
+  });
+  $('pfacts').innerHTML='';
+  n.acts.forEach((a,i)=>{
+    const child=PT.nodes[a.child],b=document.createElement('button');b.className='act';
+    b.disabled=child.player<0;
+    b.innerHTML=`<span class="sw k${a.kind}"></span>${a.label}<b>${(pfdata.freq[i]*100).toFixed(1)}%</b>`;
+    b.title=child.player<0?'Betting ends here':'Go to next decision';
+    b.onclick=()=>pfGo(a.child);$('pfacts').appendChild(b);
+  });
+}
+function pftip(k){
+  if(!pfdata)return;const n=PT.nodes[pfcur],A=n.acts.length;
+  $('pftip').innerHTML=`<b>${PT.names[k]}</b> — `+n.acts.map((a,i)=>`${a.label} <b>${(pfdata.strat[k*A+i]*100).toFixed(0)}%</b>`).join(' · ')+` <span class="mut">(in range ${(pfdata.reach[k]*100).toFixed(0)}%)</span>`;
+}
 
 const COLORS=['#3b82f6','#22c55e','#ef4444','#7f1d1d'];
 const DRAW=[3,2,1,0]; // draw position by kind (fold, call, raise, all-in): all-in far left, then raise, call, fold far right

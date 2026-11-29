@@ -2,6 +2,7 @@ mod cards;
 mod eval;
 mod mccfr;
 mod odds;
+mod postflop;
 mod tree;
 
 use mccfr::{Algo, Solution};
@@ -19,6 +20,11 @@ enum Job {
 }
 type Key = (usize, u32, usize, Algo); // players, stack (bb), total iterations, algorithm
 type Jobs = Arc<Mutex<HashMap<Key, Job>>>;
+enum PfJob {
+    Solving(Arc<AtomicUsize>, usize),
+    Done(Arc<postflop::PfSolution>),
+}
+type PfJobs = Arc<Mutex<HashMap<String, PfJob>>>;
 static SOLVE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Default total iterations (summed over all threads). One iteration deals one hand for every player
@@ -118,6 +124,84 @@ fn odds_json(q: &str) -> String {
     }
 }
 
+/// A solved preflop result for `key`: from memory, or else from a saved file.
+fn preflop_solution(key: Key, jobs: &Jobs) -> Result<Arc<Solution>, String> {
+    match jobs.lock().unwrap().get(&key) {
+        Some(Job::Done(s)) => return Ok(s.clone()),
+        Some(Job::Solving(..)) => return Err("That preflop setting is still being solved. Wait for it to finish.".into()),
+        None => {}
+    }
+    let sol = Arc::new(load_solution(key).ok_or("No solved or saved preflop result for this setting. Solve it on the Preflop Solver page first (save it with the largest iteration setting to keep it).")?);
+    jobs.lock().unwrap().insert(key, Job::Done(sol.clone()));
+    Ok(sol)
+}
+
+fn spots_json(sol: &Solution) -> String {
+    let items: Vec<String> = postflop::spots(sol).iter().map(|s| {
+        format!("{{\"id\":{},\"label\":\"{}\",\"oop\":\"{}\",\"ip\":\"{}\",\"pot\":{:.2},\"stack\":{:.2},\"prob\":{:.5}}}",
+            s.id, esc(&s.label), s.names[0], s.names[1], s.pot, s.stack, s.prob)
+    }).collect();
+    format!("{{\"ok\":true,\"spots\":[{}]}}", items.join(","))
+}
+
+fn pf_tree_json(sol: &postflop::PfSolution) -> String {
+    let t = &sol.tree;
+    let names: Vec<String> = (0..cards::N).map(|i| format!("\"{}\"", cards::class_name(i))).collect();
+    let nodes: Vec<String> = t.nodes.iter().enumerate().map(|(i, nd)| {
+        let parent = t.parent[i].map(|p| p.to_string()).unwrap_or("null".into());
+        let (player, acts) = match nd {
+            postflop::PNode::Dec { player, acts, children } => {
+                let a: Vec<String> = acts.iter().zip(children).map(|(a, c)| {
+                    format!("{{\"label\":\"{}\",\"kind\":{},\"child\":{c}}}", esc(&a.label), a.kind as u8)
+                }).collect();
+                (*player as i32, a.join(","))
+            }
+            _ => (-1, String::new()),
+        };
+        format!("{{\"id\":{i},\"parent\":{parent},\"via\":\"{}\",\"player\":{player},\"acts\":[{acts}]}}", esc(&t.via[i]))
+    }).collect();
+    let board: Vec<String> = sol.board.iter().map(|&c| format!("\"{}\"", odds::card_name(c))).collect();
+    let sp = &sol.spot;
+    format!("{{\"status\":\"done\",\"names\":[{}],\"nodes\":[{}],\"board\":[{}],\"players\":[\"{}\",\"{}\"],\"pot\":{:.2},\"stack\":{:.2},\"label\":\"{}\"}}",
+        names.join(","), nodes.join(","), board.join(","), sp.names[0], sp.names[1], sp.pot, sp.stack, esc(&sp.label))
+}
+
+fn pf_node_json(sol: &postflop::PfSolution, id: usize) -> Option<String> {
+    if !matches!(sol.tree.nodes.get(id)?, postflop::PNode::Dec { .. }) { return None; }
+    Some(format!("{{\"id\":{id},\"freq\":{},\"reach\":{},\"strat\":{}}}",
+        arr(&sol.freq[id], 4), arr(&sol.reach[id], 3), arr(&sol.strat[id], 3)))
+}
+
+fn pf_key(key: Key, q: &str) -> String {
+    let board = param::<String>(q, "board").unwrap_or_default();
+    format!("{key:?}|{}|{board}|{}", param::<usize>(q, "spot").unwrap_or(usize::MAX), param::<usize>(q, "pfiters").unwrap_or(0))
+}
+
+fn pf_start(key: Key, q: &str, jobs: &Jobs, pf: &PfJobs) -> Result<(), String> {
+    let board = odds::parse_cards(&param::<String>(q, "board").unwrap_or_default())?;
+    if !(3..=5).contains(&board.len()) { return Err("The board must have 3 (flop), 4 (turn) or 5 (river) cards".into()); }
+    let mut seen = 0u64;
+    for &c in &board {
+        if seen >> c & 1 == 1 { return Err("The same card is used more than once".into()); }
+        seen |= 1 << c;
+    }
+    let iters = param::<usize>(q, "pfiters").unwrap_or(300).clamp(10, 5000);
+    let sol = preflop_solution(key, jobs)?;
+    let spot = postflop::analyze(&sol, param(q, "spot").unwrap_or(usize::MAX)).ok_or("Unknown postflop spot")?;
+    let pk = pf_key(key, q);
+    let progress = Arc::new(AtomicUsize::new(0));
+    pf.lock().unwrap().insert(pk.clone(), PfJob::Solving(progress.clone(), iters));
+    let pf = pf.clone();
+    thread::spawn(move || {
+        let _g = SOLVE_LOCK.lock().unwrap();
+        let t0 = std::time::Instant::now();
+        let sol = postflop::solve(spot, board, iters, &progress);
+        eprintln!("postflop solved iterations={iters} in {:.1?}", t0.elapsed());
+        pf.lock().unwrap().insert(pk, PfJob::Done(Arc::new(sol)));
+    });
+    Ok(())
+}
+
 fn threads() -> usize { thread::available_parallelism().map(|n| n.get()).unwrap_or(4) }
 
 fn start_job(key: Key, jobs: &Jobs) {
@@ -135,7 +219,7 @@ fn start_job(key: Key, jobs: &Jobs) {
     });
 }
 
-fn handle(mut s: TcpStream, jobs: Jobs) {
+fn handle(mut s: TcpStream, jobs: Jobs, pf: PfJobs) {
     let mut line = String::new();
     if BufReader::new(&s).read_line(&mut line).is_err() { return; }
     let target = line.split_whitespace().nth(1).unwrap_or("/");
@@ -161,6 +245,33 @@ fn handle(mut s: TcpStream, jobs: Jobs) {
                 }
             };
             respond(&mut s, "200 OK", "application/json", &body);
+        }
+        "/api/pf/spots" => {
+            let body = match preflop_solution(key, &jobs) {
+                Ok(sol) => spots_json(&sol),
+                Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e)),
+            };
+            respond(&mut s, "200 OK", "application/json", &body);
+        }
+        "/api/pf/solve" => {
+            let pk = pf_key(key, q);
+            let state = match pf.lock().unwrap().get(&pk) {
+                Some(PfJob::Done(sol)) => Some(Ok(pf_tree_json(sol))),
+                Some(PfJob::Solving(p, total)) => Some(Ok(format!("{{\"status\":\"solving\",\"progress\":{:.3}}}", (p.load(Relaxed) as f32 / *total as f32).min(1.0)))),
+                None => None,
+            };
+            let body = match state.unwrap_or_else(|| pf_start(key, q, &jobs, &pf).map(|_| "{\"status\":\"solving\",\"progress\":0}".to_string())) {
+                Ok(b) => b,
+                Err(e) => format!("{{\"status\":\"error\",\"error\":\"{}\"}}", esc(&e)),
+            };
+            respond(&mut s, "200 OK", "application/json", &body);
+        }
+        "/api/pf/node" => {
+            let sol = match pf.lock().unwrap().get(&pf_key(key, q)) { Some(PfJob::Done(s)) => Some(s.clone()), _ => None };
+            match sol.and_then(|sol| pf_node_json(&sol, param(q, "id").unwrap_or(usize::MAX))) {
+                Some(b) => respond(&mut s, "200 OK", "application/json", &b),
+                None => respond(&mut s, "404 Not Found", "application/json", "{}"),
+            }
         }
         "/api/odds" => respond(&mut s, "200 OK", "application/json", &odds_json(q)),
         "/api/saved" => {
@@ -206,8 +317,9 @@ fn main() {
     let listener = TcpListener::bind(format!("127.0.0.1:{port}")).expect("bind");
     eprintln!("Preflop solver on http://127.0.0.1:{port}");
     let jobs: Jobs = Arc::default();
+    let pf: PfJobs = Arc::default();
     for conn in listener.incoming().flatten() {
-        let j = jobs.clone();
-        thread::spawn(move || handle(conn, j));
+        let (j, p) = (jobs.clone(), pf.clone());
+        thread::spawn(move || handle(conn, j, p));
     }
 }

@@ -50,7 +50,14 @@ Open <http://127.0.0.1:8080>, pick the players and stack, and press **Solve**. A
 | --- | --- |
 | `GET /` | Web UI |
 | `GET /api/solve?players=<2\|3\|4>&stack=<bb>[&iterations=<n>]` | Starts the solve if needed. Returns `{"status":"solving","progress":x}` while running, then `{"status":"done", ...}` with the tree: positions, hand names, nodes and actions |
+| `GET /api/pf/spots?<preflop setting>` | Lists the heads-up postflop spots of a solved (in memory) or saved preflop result: line, positions, pot, stack and probability |
+| `GET /api/pf/solve?<preflop setting>&spot=<id>&board=<cards>[&pfiters=<n>]` | Starts a postflop solve on a 3 to 5 card board. Returns progress, then the betting tree |
+| `GET /api/pf/node?<same>&id=` | Postflop strategy for one decision node: `strat` (169 × actions), `reach` (169) and `freq` |
 | `GET /api/node?players=&stack=&id=` | Strategy for one decision node: `strat` (169 × actions), `reach` (169) and `freq` (per action) |
+
+## Postflop solver
+
+The **Postflop Solver** tab starts from the ranges of a preflop solution. Choose a preflop setting (it must be solved on the Preflop Solver page, or saved there and loaded from disk), pick a heads-up line such as `BTN: Raise 2.5 → BB: Call 2.5`, enter a board and solve. Each hand's starting weight is the product of its preflop action probabilities along that line. `src/postflop.rs` runs vector-form CFR+ over one betting round (bets of 33% and 75% pot, a raise to 3x, all-in). Cards still to come are settled by exact showdown equity over all runouts, so later streets and equity realization are not modelled.
 
 ## Limitations
 
